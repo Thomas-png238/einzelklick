@@ -1,5 +1,6 @@
 package einzelklick;
 
+import makro.MakroMod;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.gui.inventory.GuiContainerCreative;
@@ -102,12 +103,22 @@ public class EinzelKlickMod {
             Slot target = findHotbarSlot(container, stack);
             if (target == null) return;
 
+            ItemStack wanted = stack.copy();
+
             click(gui, source, 0); // ganzen Stapel aufnehmen
             click(gui, target, 1); // 1 Item in die Hotbar
             click(gui, source, 0); // Rest zuruecklegen
+
+            // Fuer die Makro-Aufnahme merken (-1 = nicht aus dem eigenen Inventar)
+            boolean own = source.inventory == mc.thePlayer.inventory;
+            MakroMod.recordMove(own ? source.getSlotIndex() : -1, wanted);
         } else {
             Slot temp = findEmptySlot(container, source, stack);
-            if (temp == null) return;
+            if (temp == null) { // Inventar voll: nichts tun
+                swallowRelease = true;
+                event.setCanceled(true);
+                return;
+            }
 
             click(gui, source, 0); // ganzen Stapel aufnehmen
             click(gui, temp, 1);   // 1 Item zwischenlagern
