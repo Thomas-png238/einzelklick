@@ -1,4 +1,4 @@
-package com.github.thomas-png238.einzelklick.init;
+package com.github.thomaspng238.einzelklick.init;
 
 import org.spongepowered.asm.lib.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
