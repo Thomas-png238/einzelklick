@@ -1,4 +1,4 @@
-package com.github.thomas-png238.einzelklick.mixin;
+package com.github.thomaspng238.einzelklick.mixin;
 
 import net.minecraft.client.gui.GuiMainMenu;
 import org.spongepowered.asm.mixin.Mixin;
