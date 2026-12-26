@@ -87,17 +87,21 @@ public class MakroMod {
     }
 
     private boolean allowed() {
-        if (mc.isSingleplayer()) return true;
-        if (mc.getCurrentServerData() == null) return false;
-        String ip = mc.getCurrentServerData().serverIP.toLowerCase().trim().split(":")[0];
-        if (ip.equals("localhost")
-                || ip.matches("(127|10)(\\.\\d+){3}|192\\.168(\\.\\d+){2}|172\\.(1[6-9]|2\\d|3[01])(\\.\\d+){2}")) {
-            return true;
-        }
-        for (String server : FRIEND_SERVERS) {
-            if (ip.equals(server)) return true;
-        }
-        return false;
+    if (mc.isSingleplayer()) return true;
+    if (mc.getCurrentServerData() == null) return false;
+    String ip = mc.getCurrentServerData().serverIP;
+    if (ip == null) return false;
+    ip = ip.toLowerCase().trim().split(":")[0];
+    if (ip.equals("localhost")
+            || ip.matches("(127|10)(\\.\\d+){3}|192\\.168(\\.\\d+){2}|172\\.(1[6-9]|2\\d|3[01])(\\.\\d+){2}")) {
+        return true;
+    }
+    for (String server : FRIEND_SERVERS) {
+        String s = server.toLowerCase().trim().split(":")[0];
+        if (ip.equals(s) || ip.endsWith("." + s)) return true;
+    }
+    return false;
+}
     }
 
     @SubscribeEvent
