@@ -133,7 +133,8 @@ public class MakroMod {
     private void finishRecording() {
         boolean hasChat = false;
         for (Frame f : frames) hasChat |= !f.chat.isEmpty();
-        while (hasChat && frames.size() < 40) {
+                int end = frames.isEmpty() ? 0 : frames.size() + 60; // 60 Takte = 3 Sekunden
+        while (frames.size() < end) {
             Frame last = frames.get(frames.size() - 1);
             Frame pause = new Frame();
             pause.keys = new boolean[last.keys.length];
