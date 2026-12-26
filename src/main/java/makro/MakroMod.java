@@ -50,7 +50,7 @@ public class MakroMod {
     }
 
     /** Adresse eures eigenen Servers, klein geschrieben, z. B. "meinserver.example.net". */
-    private static final String[] FRIEND_SERVERS = {alt.griefergames.net};
+    private static final String[] FRIEND_SERVERS = {"alt.griefergames.net"};
 
     private final Minecraft mc = Minecraft.getMinecraft();
     private final KeyBinding recordKey =
