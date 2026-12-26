@@ -101,7 +101,7 @@ public class MakroMod {
         if (ip.equals(s) || ip.endsWith("." + s)) return true;
     }
     return false;
-}
+
     }
 
     @SubscribeEvent
