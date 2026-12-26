@@ -1,12 +1,15 @@
-
 package makro;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiChat;
 import net.minecraft.client.gui.GuiTextField;
+import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.client.gui.inventory.GuiContainerCreative;
+import net.minecraft.client.gui.inventory.GuiInventory;
 import net.minecraft.client.settings.GameSettings;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.ChatComponentText;
 import net.minecraftforge.client.ClientCommandHandler;
@@ -15,37 +18,39 @@ import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.client.registry.ClientRegistry;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.InputEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import net.minecraftforge.fml.relauncher.ReflectionHelper;
 import org.lwjgl.input.Keyboard;
+import org.lwjgl.input.Mouse;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 
-@Mod(modid = "makro", name = "Makro", version = "1.0",
+/** Makro-Recorder fuer Singleplayer, LAN und eingetragene Server von Freunden. */
+@Mod(modid = "makro", name = "Makro", version = "1.2",
         clientSideOnly = true, acceptedMinecraftVersions = "[1.8.9]")
 public class MakroMod {
 
-    /** Alles, was in einem Tick (1/20 Sekunde) passiert ist. */
     private static class Frame {
         boolean[] keys;
         float yaw, pitch;
         int slot;
+        boolean gui, inventory;
         List<String> chat = new ArrayList<String>();
-        List<Move> moves = new ArrayList<Move>();
+        List<Click> clicks = new ArrayList<Click>();
     }
 
-    /** Ein Shift + Rechtsklick: 1 Item aus dem Inventar in die Hotbar. */
-    private static class Move {
-        int slot;
-        ItemStack item;
+    private static class Click {
+        int slot, button, mode;
+        ItemStack one; // gesetzt bei Shift + Rechtsklick (1 Item in die Hotbar)
     }
 
-    private static MakroMod instance;
-    private final List<Move> pendingMoves = new ArrayList<Move>();
+    /** Adresse eures eigenen Servers, klein geschrieben, z. B. "meinserver.example.net". */
+    private static final String[] FRIEND_SERVERS = {};
 
     private final Minecraft mc = Minecraft.getMinecraft();
     private final KeyBinding recordKey =
@@ -55,15 +60,20 @@ public class MakroMod {
 
     private final List<Frame> frames = new ArrayList<Frame>();
     private final List<String> pendingChat = new ArrayList<String>();
-    private boolean recording, playing;
+    private final List<Click> pendingClicks = new ArrayList<Click>();
+    private boolean recording, playing, wasGui;
     private boolean[] lastKeys;
-    private int position;
-    private Field chatField;
+    private int position, waiting;
+    private Field chatField, slotField;
+
+    /** Wird noch von EinzelKlick aufgerufen; Klicks werden jetzt hier selbst erfasst. */
+    public static void recordMove(int slot, ItemStack item) {
+    }
 
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
-        instance = this;
         chatField = ReflectionHelper.findField(GuiChat.class, "inputField", "field_146415_a");
+        slotField = ReflectionHelper.findField(GuiContainer.class, "theSlot", "field_147006_u");
         ClientRegistry.registerKeyBinding(recordKey);
         ClientRegistry.registerKeyBinding(playKey);
         MinecraftForge.EVENT_BUS.register(this);
@@ -76,21 +86,41 @@ public class MakroMod {
                 s.keyBindAttack, s.keyBindUseItem, s.keyBindDrop};
     }
 
+    private boolean allowed() {
+        if (mc.isSingleplayer()) return true;
+        if (mc.getCurrentServerData() == null) return false;
+        String ip = mc.getCurrentServerData().serverIP.toLowerCase().trim().split(":")[0];
+        if (ip.equals("localhost")
+                || ip.matches("(127|10)(\\.\\d+){3}|192\\.168(\\.\\d+){2}|172\\.(1[6-9]|2\\d|3[01])(\\.\\d+){2}")) {
+            return true;
+        }
+        for (String server : FRIEND_SERVERS) {
+            if (ip.equals(server)) return true;
+        }
+        return false;
+    }
+
     @SubscribeEvent
     public void onKey(InputEvent.KeyInputEvent event) {
-        if (recordKey.isPressed()) {
+        boolean record = recordKey.isPressed();
+        boolean play = playKey.isPressed();
+        if ((record || play) && !allowed()) {
+            say("Auf diesem Server gesperrt");
+            return;
+        }
+        if (record) {
             if (playing) stopPlaying();
             recording = !recording;
             if (recording) {
                 frames.clear();
                 pendingChat.clear();
-                pendingMoves.clear();
+                pendingClicks.clear();
                 say("\u00a7cAufnahme laeuft");
             } else {
                 finishRecording();
             }
         }
-        if (playKey.isPressed()) {
+        if (play) {
             if (playing) {
                 stopPlaying();
             } else if (recording) {
@@ -99,7 +129,9 @@ public class MakroMod {
                 say("Noch nichts aufgenommen");
             } else {
                 playing = true;
+                wasGui = false;
                 position = 0;
+                waiting = 0;
                 lastKeys = new boolean[tracked().length];
                 say("\u00a7aMakro laeuft");
             }
@@ -108,8 +140,7 @@ public class MakroMod {
 
     private void finishRecording() {
         boolean hasChat = false;
-        for (Frame f : frames) hasChat |= !f.chat.isEmpty() || !f.moves.isEmpty();
-        // Befehle hoechstens alle 2 Sekunden wiederholen, sonst Spam-Kick
+        for (Frame f : frames) hasChat |= !f.chat.isEmpty();
         while (hasChat && frames.size() < 40) {
             Frame last = frames.get(frames.size() - 1);
             Frame pause = new Frame();
@@ -122,12 +153,17 @@ public class MakroMod {
         say("Aufnahme gespeichert (" + frames.size() / 20 + " s)");
     }
 
-    /** Merkt sich Nachrichten und Befehle beim Druck auf Enter. */
+    /** Chat und Befehle merken; Abspielen auch in Menues stoppen koennen. */
     @SubscribeEvent
-    public void onChat(GuiScreenEvent.KeyboardInputEvent.Pre event) {
-        if (!recording || !(event.gui instanceof GuiChat)) return;
+    public void onGuiKey(GuiScreenEvent.KeyboardInputEvent.Pre event) {
+        if (!Keyboard.getEventKeyState()) return;
         int key = Keyboard.getEventKey();
-        if (!Keyboard.getEventKeyState()
+        if (playing && key == playKey.getKeyCode()) {
+            stopPlaying();
+            event.setCanceled(true);
+            return;
+        }
+        if (!recording || !(event.gui instanceof GuiChat)
                 || (key != Keyboard.KEY_RETURN && key != Keyboard.KEY_NUMPADENTER)) return;
         try {
             String text = ((GuiTextField) chatField.get(event.gui)).getText().trim();
@@ -137,15 +173,43 @@ public class MakroMod {
         }
     }
 
+    /** Laeuft vor EinzelKlick, damit der Stapel noch unveraendert ist. */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onGuiMouse(GuiScreenEvent.MouseInputEvent.Pre event) {
+        int button = Mouse.getEventButton();
+        if (!recording || !Mouse.getEventButtonState() || (button != 0 && button != 1)) return;
+        if (!(event.gui instanceof GuiContainer) || event.gui instanceof GuiContainerCreative) return;
+        Slot slot;
+        try {
+            slot = (Slot) slotField.get(event.gui);
+        } catch (IllegalAccessException e) {
+            return;
+        }
+        if (slot == null) return;
+
+        boolean shift = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT)
+                || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
+        Click c = new Click();
+        c.slot = slot.slotNumber;
+        c.button = button;
+        c.mode = shift ? 1 : 0;
+        if (shift && button == 1 && !isHotbar(slot) && slot.getHasStack()
+                && slot.getStack().stackSize > 1
+                && mc.thePlayer.inventory.getItemStack() == null) {
+            c.one = slot.getStack().copy();
+        }
+        pendingClicks.add(c);
+    }
+
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent event) {
-        if (mc.thePlayer == null) {
+        if (mc.thePlayer == null || !allowed()) {
             recording = false;
             if (playing) stopPlaying();
             return;
         }
-        // Waehrend ein Menue offen ist, wird pausiert
-        if (mc.currentScreen != null) return;
+        // Chat und Pausenmenue halten Aufnahme und Abspielen an
+        if (mc.currentScreen != null && !(mc.currentScreen instanceof GuiContainer)) return;
 
         if (recording && event.phase == TickEvent.Phase.END) record();
         if (playing && event.phase == TickEvent.Phase.START) play();
@@ -154,31 +218,49 @@ public class MakroMod {
     private void record() {
         KeyBinding[] binds = tracked();
         Frame f = new Frame();
+        f.gui = mc.currentScreen != null;
+        f.inventory = mc.currentScreen instanceof GuiInventory;
         f.keys = new boolean[binds.length];
-        for (int i = 0; i < binds.length; i++) f.keys[i] = binds[i].isKeyDown();
+        for (int i = 0; i < binds.length; i++) f.keys[i] = !f.gui && binds[i].isKeyDown();
         f.yaw = mc.thePlayer.rotationYaw;
         f.pitch = mc.thePlayer.rotationPitch;
         f.slot = mc.thePlayer.inventory.currentItem;
         f.chat.addAll(pendingChat);
         pendingChat.clear();
-        f.moves.addAll(pendingMoves);
-        pendingMoves.clear();
+        f.clicks.addAll(pendingClicks);
+        pendingClicks.clear();
         frames.add(f);
     }
 
     private void play() {
         Frame f = frames.get(position);
-        KeyBinding[] binds = tracked();
+        if (f.gui && mc.currentScreen == null) {
+            if (f.inventory) {
+                mc.displayGuiScreen(new GuiInventory(mc.thePlayer));
+            } else {
+                release();
+                if (++waiting > 100) {
+                    say("Menue hat sich nicht geoeffnet");
+                    stopPlaying();
+                }
+                return; // warten, bis Kiste oder Dorfbewohner offen ist
+            }
+        }
+        waiting = 0;
+        if (!f.gui && wasGui && mc.currentScreen != null) mc.thePlayer.closeScreen();
+        wasGui = f.gui;
+
         mc.thePlayer.rotationYaw = f.yaw;
         mc.thePlayer.rotationPitch = f.pitch;
         mc.thePlayer.inventory.currentItem = f.slot;
+        KeyBinding[] binds = tracked();
         for (int i = 0; i < binds.length; i++) {
             int code = binds[i].getKeyCode();
             KeyBinding.setKeyBindState(code, f.keys[i]);
             if (f.keys[i] && !lastKeys[i]) KeyBinding.onTick(code);
             lastKeys[i] = f.keys[i];
         }
-        for (Move move : f.moves) moveToHotbar(move);
+        for (Click c : f.clicks) replay(c);
         for (String text : f.chat) {
             if (ClientCommandHandler.instance.executeCommand(mc.thePlayer, text) == 0) {
                 mc.thePlayer.sendChatMessage(text);
@@ -187,63 +269,69 @@ public class MakroMod {
         position = (position + 1) % frames.size();
     }
 
-    /** Wird von EinzelKlick aufgerufen. */
-    public static void recordMove(int slot, ItemStack item) {
-        if (instance == null || !instance.recording) return;
-        if (slot < 9 || slot > 35) {
-            instance.say("Klicks aus Kisten werden nicht aufgenommen");
+    private void replay(Click c) {
+        Container box = mc.thePlayer.openContainer;
+        if (c.slot >= box.inventorySlots.size()) return;
+        if (c.one == null) {
+            click(box, c.slot, c.button, c.mode);
             return;
         }
-        Move move = new Move();
-        move.slot = slot;
-        move.item = item;
-        instance.pendingMoves.add(move);
-    }
-
-    private void moveToHotbar(Move move) {
         if (mc.thePlayer.inventory.getItemStack() != null) return;
-        Container inv = mc.thePlayer.inventoryContainer;
 
-        // Erst der aufgenommene Platz, sonst dasselbe Item woanders suchen
-        int source = same(inv, move.slot, move.item) ? move.slot : -1;
-        for (int i = 9; i <= 35 && source == -1; i++) {
-            if (same(inv, i, move.item)) source = i;
+        // Erst der alte Platz, sonst dasselbe Item im selben Bereich suchen
+        Slot source = box.getSlot(c.slot);
+        boolean own = source.inventory == mc.thePlayer.inventory;
+        if (!same(source.getStack(), c.one)) {
+            source = null;
+            for (Slot s : box.inventorySlots) {
+                if ((s.inventory == mc.thePlayer.inventory) == own && !isHotbar(s)
+                        && same(s.getStack(), c.one)) {
+                    source = s;
+                    break;
+                }
+            }
         }
-        if (source == -1) return;
+        if (source == null) return;
 
-        // Hotbar sind im eigenen Inventar die Plaetze 36 bis 44
-        int target = -1;
-        for (int i = 36; i <= 44; i++) {
-            ItemStack other = inv.getSlot(i).getStack();
-            if (other == null) {
-                if (target == -1) target = i;
-            } else if (same(inv, i, move.item) && other.stackSize < other.getMaxStackSize()) {
-                target = i;
+        Slot target = null;
+        for (Slot s : box.inventorySlots) {
+            if (!isHotbar(s)) continue;
+            if (!s.getHasStack()) {
+                if (target == null) target = s;
+            } else if (same(s.getStack(), c.one)
+                    && s.getStack().stackSize < s.getStack().getMaxStackSize()) {
+                target = s;
                 break;
             }
         }
-        if (target == -1) return;
+        if (target == null) return;
 
-        click(inv, source, 0);
-        click(inv, target, 1);
-        click(inv, source, 0);
+        click(box, source.slotNumber, 0, 0);
+        click(box, target.slotNumber, 1, 0);
+        click(box, source.slotNumber, 0, 0);
     }
 
-    private boolean same(Container inv, int slot, ItemStack item) {
-        ItemStack other = inv.getSlot(slot).getStack();
-        return other != null && ItemStack.areItemsEqual(item, other)
-                && ItemStack.areItemStackTagsEqual(item, other);
+    private boolean isHotbar(Slot slot) {
+        return slot.inventory == mc.thePlayer.inventory && slot.getSlotIndex() < 9;
     }
 
-    private void click(Container inv, int slot, int button) {
-        mc.playerController.windowClick(inv.windowId, slot, button, 0, mc.thePlayer);
+    private boolean same(ItemStack a, ItemStack b) {
+        return a != null && ItemStack.areItemsEqual(a, b) && ItemStack.areItemStackTagsEqual(a, b);
+    }
+
+    private void click(Container box, int slot, int button, int mode) {
+        mc.playerController.windowClick(box.windowId, slot, button, mode, mc.thePlayer);
+    }
+
+    private void release() {
+        for (KeyBinding bind : tracked()) {
+            KeyBinding.setKeyBindState(bind.getKeyCode(), false);
+        }
     }
 
     private void stopPlaying() {
         playing = false;
-        for (KeyBinding bind : tracked()) {
-            KeyBinding.setKeyBindState(bind.getKeyCode(), false);
-        }
+        release();
         say("Makro gestoppt");
     }
 
@@ -253,4 +341,3 @@ public class MakroMod {
         }
     }
 }
-
